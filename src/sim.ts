@@ -1,3 +1,4 @@
+import { neighbours, inside } from './grid'
 import { lang } from './locale'
 import { recipes, balance as b, ship, type Level } from './config'
 export function station(pos: number, id: number) {
@@ -37,41 +38,48 @@ export type Game = ReturnType<typeof start>
 export const at = (g: Game, p: number) => g.nodes.find((n) => n.pos === p)
 export const used = (g: Game) => g.belts.reduce((s, e) => s + e.path.length - 1, 0)
 export function route(g: Game, a: number, z: number) {
-  const q = [[a]],
-    seen = new Set([a])
-  for (const path of q) {
-    const p = path.at(-1)!
-    if (p === z) return path
-    const dirs = [10, 1, -10, -1].sort((u, v) => Math.abs(z - p - u) - Math.abs(z - p - v))
-    for (const d of dirs) {
-      const r = p + d
-      if (
-        r < 0 ||
-        r % 10 >= g.l.n ||
-        r >= 10 * g.l.n ||
-        Math.abs((r % 10) - (p % 10)) > 1 ||
-        seen.has(r) ||
-        g.l.blocks.includes(r) ||
-        (at(g, r) && r !== z)
-      )
-        continue
-      if (
-        g.belts.some((e) =>
-          e.path.some((x, i) => x === p && (e.path[i + 1] === r || e.path[i - 1] === r)),
-        )
-      )
-        continue
-      seen.add(r)
-      q.push([...path, r])
+  const n = g.l.n
+  if (!inside(a, n) || !inside(z, n)) return []
+  const blocked = new Set([...g.l.blocks, ...g.nodes.map((m) => m.pos).filter((p) => p !== z)])
+  const occupied = new Set<number>()
+  const edge = (x: number, y: number) => Math.min(x, y) * 1024 + Math.max(x, y)
+  for (const belt of g.belts)
+    for (let i = 1; i < belt.path.length; i++) occupied.add(edge(belt.path[i - 1], belt.path[i]))
+  const q = [a],
+    parent = new Map([[a, -1]])
+  for (const p of q) {
+    if (p === z) {
+      const path = []
+      for (let i = p; i !== -1; i = parent.get(i)!) path.push(i)
+      return path.reverse()
+    }
+    for (const r of neighbours(p, n).sort((u, v) => Math.abs(z - u) - Math.abs(z - v))) {
+      if (parent.has(r) || blocked.has(r) || occupied.has(edge(p, r))) continue
+      parent.set(r, p)
+      q.push(r)
     }
   }
   return []
 }
+export function compatible(src: Station, dest: Station) {
+  return (
+    src !== dest &&
+    src.id !== ship &&
+    dest.id >= 2 &&
+    (dest.id >= 32 || src.id >= 32 || recipes[dest.id].needs.includes(src.id))
+  )
+}
+// Only recommend shipping the requested goods. Other shipments are still legal.
+export function receiver(g: Game, src: Station, dest: Station) {
+  return (
+    compatible(src, dest) &&
+    (dest.id !== ship || !Object.keys(g.l.orders).length || src.id >= 32 || !!g.l.orders[src.id])
+  )
+}
 export function connect(g: Game, a: number, z: number) {
   const src = at(g, a),
     dest = at(g, z)
-  if (!src || !dest || a === z || src.id === ship || dest.id < 2) return false
-  if (dest.id < 32 && src.id < 32 && !recipes[dest.id].needs.includes(src.id)) return false
+  if (!src || !dest || !compatible(src, dest)) return false
   const path = route(g, a, z)
   if (!path.length || (g.l.budget && used(g) + path.length - 1 > g.l.budget)) return false
   g.belts.push({ path, items: [], speed: 1 })
@@ -174,9 +182,71 @@ export function reroute(g: Game, index: number, via: number) {
   if (!right.length) return false
   const path = left.slice(0, -1).concat(right)
   if (g.l.budget && used(copy) + path.length - 1 > g.l.budget) return false
-  const ratio = (path.length - 1) / (belt.path.length - 1)
-  if (ratio < 1 && belt.items.length > 1) return false
-  belt.items.forEach((it) => (it.d *= ratio))
-  belt.path = path
+  const next = adjusted(belt, path)
+  if (!next) return false
+  Object.assign(belt, next)
   return true
+}
+
+// Preserve cargo order and the physical gap when a line gets shorter.
+function adjusted(belt: Belt, path: number[]): Belt | null {
+  const end = path.length - 1
+  if (end < 1 || (belt.items.length - 1) * b.gap > end) return null
+  let front = end
+  const items = belt.items.map(({ id, d }, i) => {
+    const rest = (belt.items.length - 1 - i) * b.gap
+    const position = Math.max(rest, Math.min(front, (d * end) / (belt.path.length - 1)))
+    front = position - b.gap
+    return { id, d: position }
+  })
+  return { ...belt, path, items }
+}
+
+// Plan against a temporary network. Commit only when every incident line fits.
+export function relocate(g: Game, from: number, to: number) {
+  const src = at(g, from),
+    dest = at(g, to)
+  if (!src || from === to || !inside(to, g.l.n) || g.l.blocks.includes(to)) return 'occupied'
+  if (dest && (dest.id !== src.id || dest.rank >= 2 || dest.id === ship)) return 'occupied'
+  if (!dest && g.belts.some((e) => e.path.includes(to))) return 'occupied'
+  const updated = dest
+    ? {
+        ...dest,
+        rank: dest.rank + 1,
+        made: dest.made + src.made,
+        input: dest.input.concat(src.input),
+        out: dest.out.concat(src.out),
+      }
+    : { ...src, pos: to }
+  if (dest) {
+    const limit = capacity(g, updated)
+    if (
+      updated.out.length > limit ||
+      updated.input.some((id) => updated.input.filter((x) => x === id).length > limit)
+    )
+      return 'full'
+  }
+  const nodes = dest
+    ? g.nodes.filter((m) => m !== src).map((m) => (m === dest ? updated : m))
+    : g.nodes.map((m) => (m === src ? updated : m))
+  const copy = { ...g, nodes, belts: g.belts.filter((e) => !e.path.includes(from)) }
+  const belts = []
+  for (const e of g.belts) {
+    if (!e.path.includes(from)) {
+      belts.push(e)
+      continue
+    }
+    const a = e.path[0],
+      z = e.path.at(-1)!
+    const path = route(copy, a === from ? to : a, z === from ? to : z)
+    if (path.length < 2) return 'blocked'
+    const next = adjusted(e, path)
+    if (!next) return 'full'
+    copy.belts.push(next)
+    belts.push(next)
+  }
+  if (g.l.budget && used(copy) > g.l.budget) return 'budget'
+  g.nodes = nodes
+  g.belts = belts
+  return dest ? 'merged' : 'moved'
 }

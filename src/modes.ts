@@ -1,3 +1,4 @@
+import { cell, neighbours, inside, crowded, expand, maxSide } from './grid'
 import { rushRules as rr, bonuses, daily, endless, free, levels, recipes, waves, ship } from './config'
 import { at, start, station, used, type Game } from './sim'
 import { today, type Mode, type Run } from './services'
@@ -27,19 +28,19 @@ export const score = (r: Run) =>
   Number(used(r.g) <= (r.g.l.budget || r.g.nodes.length * 3))
 export function space(g: Game, pos: number) {
   return (
-    pos >= 0 &&
-    pos % 10 < g.l.n &&
-    pos < g.l.n * 10 &&
+    inside(pos, g.l.n) &&
     !at(g, pos) &&
     !g.l.blocks.includes(pos) &&
     !g.belts.some((e) => e.path.includes(pos))
   )
 }
-export function supply(g: Game, id: number) {
-  const places = Array.from({ length: 100 }, (_, i) => i).filter(
-    (p) => space(g, p) && [1, -1, 10, -10].some((d) => space(g, p + d)),
+export function supply(g: Game, id: number): boolean {
+  if (crowded(g)) expand(g)
+  const n = g.l.n
+  const places = Array.from({ length: n * n }, (_, i) => cell(Math.floor(i / n), i % n, n)).filter(
+    (p) => space(g, p) && neighbours(p, n).some((q) => space(g, q)),
   )
-  if (!places.length) return false
+  if (!places.length) return expand(g) && supply(g, id)
   const m = station(places[Math.floor(Math.random() * places.length)], id)
   g.nodes.push(m)
   return true
@@ -47,10 +48,9 @@ export function supply(g: Game, id: number) {
 export function nextWave(r: Run) {
   const g = r.g
   r.wave++
-  const id = waves[r.wave] ?? waves[2 + Math.floor(Math.random() * (waves.length - 2))]
+  let id = waves[r.wave] ?? waves[2 + Math.floor(Math.random() * (waves.length - 2))]
   if (!g.nodes.some((n) => n.id === id) && !supply(g, id)) {
-    g.belts = []
-    supply(g, id)
+    id = g.nodes.find((m) => m.id < 32)!.id
   }
   g.sent = {}
   g.l.orders = { [id]: rr.orderBase + r.wave }
@@ -60,7 +60,7 @@ export function nextWave(r: Run) {
   if (r.wave % rr.choiceInterval === 0)
     r.bonus = bonuses
       .map((_, i) => i)
-      .filter((i) => i < 3 || (i === 5 && g.l.n < 9) || (i !== 5 && g.nodes.length < 20))
+      .filter((i) => i < 3 || (i === 5 && g.l.n + 2 <= maxSide) || (i !== 5 && g.nodes.length < 20))
       .sort(() => Math.random() - 0.5)
       .slice(0, 3)
 }
@@ -68,7 +68,7 @@ export function applyBonus(g: Game, i: number) {
   if (i === 0) g.speed *= rr.beltBonus
   else if (i === 1) g.buffer += rr.capacityBonus
   else if (i === 2) g.power *= rr.productionBonus
-  else if (i === 5) g.l.n++
+  else if (i === 5) expand(g)
   else if (!supply(g, i === 6 ? 32 : i - 3)) g.buffer += rr.capacityBonus
 }
 export function hint(g: Game) {

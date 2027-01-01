@@ -15,6 +15,7 @@ export const week = () => String(Math.floor((Date.now() / 86400000 + 3) / 7))
 export function profile() {
   return {
     version: 1,
+    overhead: null as boolean | null,
     coins: 0,
     gems: 0,
     xp: 0,
