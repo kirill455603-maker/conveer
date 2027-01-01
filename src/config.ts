@@ -438,6 +438,30 @@ export const levels = [
     [12, 32, 52, 34, 54],
   ),
 ]
+// Reference lengths from solved campaign networks. The clock includes time for construction.
+export const mastery = [
+  [16, 4],
+  [22, 4],
+  [30, 7],
+  [34, 8],
+  [40, 12],
+  [30, 9],
+  [43, 13],
+  [39, 16],
+  [40, 15],
+  [60, 23],
+  [65, 13],
+  [56, 16],
+  [49, 12],
+  [59, 32],
+  [76, 22],
+  [52, 11],
+  [48, 10],
+  [70, 20],
+  [66, 42],
+  [118, 45],
+] as const
+
 export const enterprises = [
   'Гараж',
   'Пекарня',

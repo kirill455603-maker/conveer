@@ -1,3 +1,4 @@
+import { spot } from './board'
 import { test, expect, type Page } from '@playwright/test'
 import { profile } from '../src/services'
 import { create } from '../src/modes'
@@ -22,13 +23,15 @@ test('first gesture, conveyor, undo, recovery, win, city and sandbox', async ({
   await expect(p.locator('#hand')).toBeVisible()
   await shot(p, 'tutorial')
   const drag = async () => {
+    const [a, b] = await spot(p, 2, 5),
+      [u, v] = await spot(p, 42, 5)
     if (browserName === 'chromium') {
       const cd = await p.context().newCDPSession(p)
       for (const [type, x, y] of [
-        ['touchStart', 121, 360],
+        ['touchStart', a, b],
         ['touchMove', 190, 420],
-        ['touchMove', 266, 460],
-        ['touchEnd', 266, 460],
+        ['touchMove', u, v],
+        ['touchEnd', u, v],
       ] as const)
         await cd.send('Input.dispatchTouchEvent', {
           type,
@@ -36,9 +39,9 @@ test('first gesture, conveyor, undo, recovery, win, city and sandbox', async ({
         })
       await cd.detach()
     } else {
-      await p.mouse.move(121, 360)
+      await p.mouse.move(a, b)
       await p.mouse.down()
-      await p.mouse.move(266, 460, { steps: 5 })
+      await p.mouse.move(u, v, { steps: 5 })
       await p.mouse.up()
     }
     await expect(p.locator('#hand')).toHaveCount(0)
@@ -124,17 +127,11 @@ test('factory chains on levels 2–5', async ({ page: p }) => {
     }, JSON.stringify(data))
     await p.reload()
     await expect(p.locator('.level')).toContainText('Уровень ' + (idx + 1))
-    const n = r.g.l.n,
-      scale = 393 / (n * 120 + 68)
-    function point(pos: number): [number, number] {
-      const x = Math.floor(pos / 10),
-        y = pos % 10
-      return [196.5 + (x - y) * 60 * scale, 852 * 0.507 + ((x + y - n + 1) * 37 - 25) * scale]
-    }
+    const n = r.g.l.n
     for (let i = 1; i < r.g.nodes.length; i++) {
-      await p.mouse.move(...point(r.g.nodes[i - 1].pos))
+      await p.mouse.move(...(await spot(p, r.g.nodes[i - 1].pos, n)))
       await p.mouse.down()
-      await p.mouse.move(...point(r.g.nodes[i].pos), { steps: 3 })
+      await p.mouse.move(...(await spot(p, r.g.nodes[i].pos, n)), { steps: 3 })
       await p.mouse.up()
       expect(await p.evaluate(() => JSON.parse(localStorage.factory).run.g.belts.length)).toBe(i)
     }

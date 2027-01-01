@@ -712,3 +712,144 @@ main:before {
     display: none;
   }
 }
+.challenge,
+.context,
+.medal {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.challenge {
+  margin-top: 7px;
+}
+.challenge button,
+.context button {
+  font-size: 14px;
+  min-height: 42px;
+  border-width: 2px;
+  border-radius: 15px;
+  padding: 6px 10px 9px;
+}
+.challenge svg,
+.context svg,
+.medal svg {
+  width: 21px;
+  height: 21px;
+}
+.challenge [data-act='objectives'] {
+  box-shadow:
+    inset 0 2px #ffffff36,
+    0 2px #18558144;
+  color: white;
+  background: #17567e;
+  padding-bottom: 6px;
+  font-size: 13px;
+}
+.challenge [data-act='objectives'] svg {
+  color: #ffdf64;
+}
+.challenge [data-act='surge'] {
+  min-width: 104px;
+}
+.challenge button:disabled {
+  opacity: 1;
+  filter: saturate(0.6);
+}
+.context {
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto 6px;
+  border-radius: 18px;
+  color: white;
+  background: #16436dec;
+  padding: 4px;
+}
+.context b {
+  padding-left: 8px;
+  font-size: 14px;
+}
+.context [data-act='cancel'] {
+  background: #214569;
+  box-shadow: none;
+}
+.medal {
+  margin-top: 6px;
+}
+.medal svg {
+  color: #136b83;
+}
+button:focus-visible {
+  outline: 3px solid white;
+  outline-offset: 2px;
+}
+@media (max-width: 417px) {
+  .map-tools {
+    gap: 4px;
+  }
+  .map-tools .switch-view svg,
+  .map-tools .size svg {
+    display: none;
+  }
+}
+@media (max-width: 369px) {
+  .map-tools {
+    gap: 3px;
+  }
+  .map-tools button {
+    padding-inline: 3px;
+    min-width: 38px;
+    font-size: 10px;
+  }
+  .context b {
+    font-size: 12px;
+  }
+  .context button,
+  .challenge button,
+  .challenge [data-act='objectives'] {
+    font-size: 12px;
+    padding-inline: 7px;
+  }
+}
+@media (max-height: 720px) {
+  .top .square {
+    width: 46px;
+    height: 46px;
+  }
+  .top .goal {
+    margin-top: 5px;
+    padding: 4px 10px 7px;
+    font-size: 14px;
+  }
+  .goal img {
+    width: 38px;
+  }
+  .challenge button {
+    min-height: 36px;
+  }
+  .controls .dock button {
+    padding-block: 3px 7px;
+  }
+  .controls .dock svg,
+  .controls .dock img {
+    width: 28px;
+    height: 28px;
+  }
+  .controls .dock {
+    padding-block: 5px;
+  }
+  .context {
+    margin-bottom: 4px;
+  }
+  .guide {
+    padding-block: 5px;
+    margin-bottom: 5px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  main:before {
+    animation: none !important;
+    transition: none !important;
+  }
+}

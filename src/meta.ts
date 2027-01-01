@@ -139,7 +139,11 @@ export function page(name: string, p: Profile, test: boolean) {
     case 'campaign':
       return panel(
         lang.campaign,
-        '<div class="grid">' +
+        '<p>Три звезды · ' +
+          p.stars.filter((s) => s === 3).length +
+          ' из ' +
+          levels.length +
+          ' уровней</p><div class="grid">' +
           levels
             .map((l, i) =>
               i <= unlocked(p)
@@ -266,7 +270,7 @@ export function page(name: string, p: Profile, test: boolean) {
         icon(Flame) +
           '<p>Меняй линии под новые заказы. Затор на ' +
           b.grace +
-          ' секунд завершит смену. Отключай ненужные станки касанием.</p><p>Рекорд · ' +
+          ' секунд завершит смену. Выбери станок и открой сведения, чтобы остановить его.</p><p>Рекорд · ' +
           p.best +
           ' заказов<br>' +
           Math.floor(p.recordTime) +

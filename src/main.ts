@@ -19,6 +19,15 @@ import {
   Layers,
   Maximize,
   Link2,
+  Orbit,
+  RotateCw,
+  X,
+  Info,
+  Zap,
+  Trophy,
+  Check,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide'
 import {
   balance as b,
@@ -36,6 +45,9 @@ import {
   receiver,
   route,
   connect,
+  rotate,
+  surge,
+  plan,
   reroute,
   relocate,
   done,
@@ -49,10 +61,10 @@ import {
 } from './sim'
 import { expand, maxSide, crowded } from './grid'
 import { View } from './view'
-import { controls } from './input'
+import { controls, moveError } from './input'
 import { btn, big, icon, img, meter, panel, stars, toast, ui } from './ui'
 import { fx, audioState, sound } from './audio'
-import { create, applyBonus, nextWave, space, score, hint } from './modes'
+import { create, applyBonus, nextWave, space, score, hint, goals } from './modes'
 import {
   today,
   week,
@@ -93,6 +105,7 @@ let tool = 'belt',
   speed = 1,
   selected = 0,
   place = 0,
+  buildFacing = 0,
   finished = false,
   award = 0,
   session = Date.now(),
@@ -100,7 +113,7 @@ let tool = 'belt',
   acc = 0
 const undo: Game[] = []
 function useProjection() {
-  v.flat = screen === 'game' && (p.overhead ?? (g.nodes.length >= 5 || g.l.n >= 7))
+  v.flat = !v.world || (screen === 'game' && !!p.overhead)
   if (screen === 'game') v.overview(g.l.n)
 }
 useProjection()
@@ -146,6 +159,72 @@ function begin(mode: Mode, idx = 0, restart = false) {
   draw()
 }
 const intro = () => r.mode === 'campaign' && r.idx === 0 && !g.started && tool === 'belt'
+function sectionUnit(length: number) {
+  return length % 10 === 1 && length % 100 !== 11
+    ? 'секция'
+    : length % 10 >= 2 && length % 10 <= 4 && (length % 100 < 12 || length % 100 > 14)
+      ? 'секции'
+      : 'секций'
+}
+function challenge() {
+  if (!['campaign', 'daily'].includes(r.mode)) return ''
+  const { seconds, length } = goals(r)
+  return (
+    '<div class="challenge">' +
+    btn(
+      'objectives',
+      icon(Trophy) + seconds + ' с · ' + length + ' ' + sectionUnit(length),
+      '',
+      'Условия звёзд',
+    ) +
+    (g.started ? btn('surge', icon(Zap) + '<span>Разгон</span>', 'gold') : '') +
+    '</div>'
+  )
+}
+function chargeMeter() {
+  const el = ui.querySelector<HTMLButtonElement>('[data-act=surge]')
+  if (!el) return
+  el.disabled = g.surge > 0 || g.charge < 1
+  const label =
+    g.surge > 0
+      ? '×1,75 · ' + Math.ceil(g.surge) + ' с'
+      : g.charge < 1
+        ? 'Ещё ' + Math.ceil(16 * (1 - g.charge)) + ' с'
+        : 'Разгон'
+  if (el.lastElementChild!.textContent !== label) el.lastElementChild!.textContent = label
+}
+function objectives() {
+  const { seconds, length } = goals(r)
+  const best = r.mode === 'campaign' ? p.records[r.idx] : undefined
+  show(
+    panel(
+      'Три звезды',
+      '<p>1. Выполни заказ</p><p>2. Успей быстрее ' +
+        seconds +
+        ' с · сейчас ' +
+        Math.floor(g.elapsed) +
+        ' с</p><p>3. Длина ленты · не больше ' +
+        length +
+        ' (сейчас ' +
+        used(g) +
+        ')</p>' +
+        '<p>Разгон ускоряет станки и ленты на 75% на 4 секунды. Следующий заряд через 16 секунд.</p>' +
+        (r.mode === 'campaign' && (p.stars[r.idx] || 0) < 3
+          ? '<p>Первые три звезды на уровне · +40 монет</p>'
+          : '') +
+        (best
+          ? '<p>Личные рекорды · ' +
+            best.seconds.toFixed(1) +
+            ' с · ' +
+            best.length +
+            ' ' +
+            sectionUnit(best.length) +
+            '</p>'
+          : '') +
+        big('close', 'К фабрике'),
+    ),
+  )
+}
 function hud() {
   const o = Object.entries(g.l.orders),
     goal = o
@@ -192,12 +271,14 @@ function hud() {
     (goal || 'Отгружено ' + g.total + ' · ' + g.recent.length + ' за 10 с') +
     '</div>' +
     (info ? '<div class="info">' + info + '</div>' : '') +
+    challenge() +
     '</div>'
   )
 }
 function draw() {
   if (screen !== 'game') {
     ui.innerHTML = (screen === 'home' ? home(p) : city(p, test)) + modal
+    v.bounds()
     return
   }
   const tools = [
@@ -208,16 +289,19 @@ function draw() {
   ]
   if (r.mode === 'free') tools.splice(1, 0, ['build', 'Строить', icon(Hammer)])
   const tips: Record<string, string> = {
-    move: 'Перетащи станок вместе с лентами',
+    move: 'Коснись станка или перетащи его',
+    moveTo: 'Коснись новой клетки',
+    orbit: 'Веди по полю для поворота и наклона',
     remove: 'Коснись ленты для удаления',
     via: 'Укажи клетку для обхода',
     build: 'Выбери место · ' + (products[place] || machines[recipes[place].kind]),
-    target: 'Выбери получателя в синей рамке',
+    target:
+      v.waypoint >= 0 ? 'Выбери получателя · обход отмечен' : 'Выбери получателя или клетку обхода',
   }
   const [from, to] = hint(g)
   const chain = from && to ? machines[recipes[from.id].kind] + ' → ' + machines[recipes[to.id].kind] : ''
   let tip = tips[tool] || ''
-  if (!tip && r.mode === 'campaign') {
+  if (!tip && r.mode === 'campaign' && tool === 'belt') {
     if (intro()) tip = lang.start
     else if (!g.started) {
       const instructions: Record<number, string> = {
@@ -226,14 +310,17 @@ function draw() {
         10: 'Проведи две ленты от шахты',
       }
       tip = instructions[r.idx] || chain
-    } else if (r.idx < 5) tip = chain
+    } else if (r.idx < 5)
+      tip = chain || (r.idx === 0 && g.charge === 1 ? 'Нажми «Разгон», чтобы ускорить заказ' : '')
   }
-  const view = btn(
-    'projection',
-    icon(v.flat ? Layers : Grid2X2) + (v.flat ? 'Изометрия' : 'Сверху'),
-    'switch-view',
-    v.flat ? 'Изометрия' : 'Вид сверху',
-  )
+  const view = !v.world
+    ? ''
+    : btn(
+        'projection',
+        icon(v.flat ? Layers : Grid2X2) + (v.flat ? '3D' : 'Сверху'),
+        'switch-view',
+        v.flat ? 'Включить 3D' : 'Вид сверху',
+      )
   const size = g.l.n + '×' + g.l.n
   const spaceButton =
     g.l.n + 2 <= maxSide
@@ -241,23 +328,56 @@ function draw() {
       : '<span class="max-size">' + size + '</span>'
   const help = r.mode !== 'free' && !intro() ? btn('hint', icon(Lightbulb), 'gold', 'Подсказка') : ''
   const camera =
+    (!v.flat ? btn('orbit', icon(Orbit), tool === 'orbit' ? 'selected' : '', 'Вращать камеру') : '') +
     btn('minus', icon(ZoomOut), '', 'Отдалить') +
     btn('zoom', icon(ZoomIn), '', 'Приблизить') +
     btn('center', icon(Target), '', 'Показать всю карту')
   const quick = '<div class="map-tools">' + view + spaceButton + camera + help + '</div>'
+  const editing = ['target', 'moveTo', 'inspect'].includes(tool)
+  const context = editing
+    ? btn('info', icon(Info), '', 'Сведения о станке') +
+      btn('turn', icon(RotateCw) + '90°', 'gold', 'Повернуть здание на 90°') +
+      (tool !== 'moveTo' ? btn('pickMove', icon(Move), '', 'Перенести здание') : '')
+    : tool === 'orbit'
+      ? btn('left', icon(ChevronLeft), '', 'Повернуть влево') +
+        btn('right', icon(ChevronRight), '', 'Повернуть вправо')
+      : tool === 'build'
+        ? btn('turn', icon(RotateCw) + buildFacing * 90 + '°', 'gold', 'Повернуть перед постройкой')
+        : ''
+  const extra = editing || tool === 'orbit' || tool === 'build' || tool === 'via'
+  const line = editing ? machines[recipes[at(g, selected)!.id].kind] : tool === 'orbit' ? 'Камера' : ''
+  const controlsRow = extra
+    ? '<div class="context">' +
+      (line ? '<b>' + line + '</b>' : '') +
+      context +
+      btn('cancel', icon(X), '', 'Снять выбор') +
+      '</div>'
+    : ''
   ui.innerHTML =
     hud() +
     '<div class="bottom controls">' +
+    controlsRow +
     (tip ? '<div class="guide">' + icon(Pointer) + tip + '</div>' : '') +
     quick +
     '<div class="dock">' +
     tools
-      .map(([a, l, i]) => btn(a, i + l, a === tool ? 'selected' : a === 'remove' ? 'danger' : ''))
+      .map(([a, l, i]) =>
+        btn(
+          a,
+          i + l,
+          a === tool || (a === 'belt' && tool === 'target') || (a === 'move' && tool === 'moveTo')
+            ? 'selected'
+            : a === 'remove'
+              ? 'danger'
+              : '',
+        ),
+      )
       .join('') +
     '</div></div>' +
     (intro() ? '<img id="hand" src="/hand.svg" alt="">' : '') +
     modal
   v.bounds()
+  chargeMeter()
 }
 function show(m = '') {
   modal = m
@@ -319,6 +439,48 @@ function snapshot() {
 function unlink(pos: number) {
   g.belts = g.belts.filter((e) => !e.path.includes(pos))
 }
+function resetTool() {
+  tool = 'belt'
+  v.deselect()
+}
+function pick(pos: number, moving = false) {
+  selected = pos
+  v.deselect()
+  const src = at(g, pos)!
+  if (moving) {
+    v.moving = pos
+    tool = 'moveTo'
+  } else if (src.id === ship) {
+    tool = 'inspect'
+  } else {
+    tool = 'target'
+    v.linking = pos
+    suggest()
+  }
+  show()
+}
+function suggest() {
+  const src = at(g, selected)
+  if (!src) return
+  const targets = g.nodes.filter(
+    (m) =>
+      receiver(g, src, m) && !g.belts.some((e) => e.path[0] === selected && e.path.at(-1) === m.pos),
+  )
+  v.clearPreview()
+  v.preview =
+    targets.length === 1
+      ? plan(g, selected, targets[0].pos, v.waypoint)
+      : v.waypoint >= 0
+        ? route(g, selected, v.waypoint)
+        : []
+  v.invalid = !!g.l.budget && used(g) + v.preview.length - 1 > g.l.budget
+  if (targets.length === 1 && !v.preview.length) {
+    v.invalid = true
+    v.message = 'Путь занят · смени точку обхода'
+  }
+  if (v.preview.length > 1)
+    v.message = (v.invalid ? 'Не хватит лент · ' : 'Длина ленты · ') + (v.preview.length - 1)
+}
 function bedit() {
   v.trim(g)
   show()
@@ -329,16 +491,33 @@ controls(
   () => ({ g, tool, paused: !!modal || screen !== 'game' }),
   (a, z, drag) => {
     fx()
-    if (tool === 'target') {
+    if (tool === 'moveTo') {
       if (a === selected) {
-        tool = 'belt'
-        v.linking = -1
+        resetTool()
         draw()
         return
       }
       z = a
       a = selected
       drag = true
+    } else if (tool === 'target') {
+      if (a === selected) return machine(selected)
+      if (!at(g, a)) {
+        if (a < 0) return
+        if (g.l.blocks.includes(a) || !route(g, selected, a).length)
+          return toast('Выбери свободную клетку обхода')
+        v.waypoint = v.waypoint === a ? -1 : a
+        suggest()
+        draw()
+        return
+      }
+      z = a
+      a = selected
+      drag = true
+    } else if (tool === 'inspect') {
+      if (a === selected) return machine(selected)
+      resetTool()
+      draw()
     }
     const n = at(g, a),
       edge = g.belts.findIndex((e) => e.path.includes(a))
@@ -353,7 +532,7 @@ controls(
     } else if (tool === 'build') {
       if (!space(g, a)) return toast('Нужна свободная клетка')
       snapshot()
-      g.nodes.push(station(a, place))
+      g.nodes.push({ ...station(a, place), facing: buildFacing })
       if (crowded(g)) grow()
       tool = 'belt'
       event('machine_placed', { id: place })
@@ -362,27 +541,33 @@ controls(
       if (edge < 0) return toast('Выбери участок ленты')
       snapshot()
       g.belts.splice(edge, 1)
-    } else if (drag && tool === 'move' && n) {
+    } else if (tool === 'move' && n && !drag) {
+      return pick(a, true)
+    } else if (drag && (tool === 'move' || tool === 'moveTo') && n) {
       if (a === z) return
       snapshot()
       const result = relocate(g, a, z)
       if (result !== 'moved' && result !== 'merged') {
         undo.pop()
-        return toast(
-          {
-            occupied: 'Нужна свободная клетка или такой же станок',
-            budget: 'Не хватит лент · выбери место ближе',
-            blocked: 'Путь занят · выбери другое место',
-            full: 'Слишком много груза · дай ленте разгрузиться',
-          }[result],
-        )
+        return toast(moveError[result])
       }
+      event('machine_moved', { result })
+      resetTool()
       fx(result === 'merged' ? 'upgrade' : 'place')
     } else if (n && drag && a !== z) {
+      if (tool === 'belt' && !at(g, z) && !g.l.blocks.includes(z) && route(g, a, z).length) {
+        pick(a)
+        v.waypoint = z
+        suggest()
+        draw()
+        return
+      }
       snapshot()
-      const first = !g.started
-      if (!connect(g, a, z)) {
+      const first = !g.started,
+        toolBefore = tool
+      if (!connect(g, a, z, v.waypoint)) {
         undo.pop()
+        if (tool === 'target') suggest()
         const dest = at(g, z)
         if (!dest) return toast('Доведи ленту до станка или отгрузки')
         if (!compatible(n, dest)) {
@@ -393,7 +578,9 @@ controls(
               : 'Начни у источника сырья',
           )
         }
-        return toast(route(g, a, z).length ? 'Превышен лимит лент' : 'Путь занят · измени маршрут')
+        return toast(
+          plan(g, a, z, v.waypoint).length ? 'Превышен лимит лент' : 'Путь занят · измени маршрут',
+        )
       }
       if (at(g, z)?.id === ship && n.id < 32 && r.mode !== 'free' && !g.l.orders[n.id])
         toast('В заказе другой товар · можно отменить')
@@ -401,12 +588,16 @@ controls(
         event('production_started')
         if (r.mode === 'campaign' && !r.idx) event('tutorial_complete')
       }
-      v.linking = -1
-      tool = 'belt'
+      resetTool()
       p.links++
-      event('conveyor_created', { a, z })
+      event('conveyor_created', {
+        a,
+        z,
+        method: toolBefore === 'target' ? 'tap' : 'drag',
+        length: g.belts.at(-1)!.path.length - 1,
+      })
       fx('link')
-    } else if (n) return machine(a)
+    } else if (n) return pick(a)
     else if (edge >= 0) {
       selected = edge
       return show(
@@ -420,8 +611,14 @@ controls(
     } else return
     bedit()
   },
+  () => {
+    resetTool()
+    draw()
+  },
+  suggest,
 )
 function reveal() {
+  resetTool()
   show()
   event('hint')
   const [src, dest] = hint(g)
@@ -429,10 +626,10 @@ function reveal() {
   v.focus = src.pos
   v.preview = route(g, src.pos, dest.pos)
   v.overview(g.l.n)
-  toast(machines[recipes[src.id].kind] + ' → ' + machines[recipes[dest.id].kind])
+  v.message = machines[recipes[src.id].kind] + ' → ' + machines[recipes[dest.id].kind]
+  const shown = v.preview
   setTimeout(() => {
-    v.focus = -1
-    v.preview = []
+    if (v.preview === shown) v.clearPreview()
   }, 2600)
 }
 function finish(win: boolean) {
@@ -446,9 +643,22 @@ function finish(win: boolean) {
   if (win) {
     const daily = r.mode === 'daily',
       s = score(r)
-    award = daily ? (p.dates.includes(r.date) ? 0 : b.daily) : b.reward
+    const perfectBonus = !daily && s === 3 && (p.stars[r.idx] || 0) < 3 ? 40 : 0
+    award = daily ? (p.dates.includes(r.date) ? 0 : b.daily) : b.reward + perfectBonus
     if (daily && award) p.dates.push(r.date)
-    if (!daily) p.stars[r.idx] = Math.max(p.stars[r.idx] || 0, s)
+    const { seconds, length, fast, compact } = goals(r)
+    const old = p.records[r.idx]
+    const record = !daily && old && (g.elapsed < old.seconds || used(g) < old.length)
+    if (!daily) {
+      p.stars[r.idx] = Math.max(p.stars[r.idx] || 0, s)
+      p.records[r.idx] = {
+        seconds: Math.min(old?.seconds ?? Infinity, g.elapsed),
+        length: Math.min(old?.length ?? Infinity, used(g)),
+      }
+    }
+    const medal = (good: boolean, label: string) =>
+      '<div class="medal">' + (good ? icon(Check) : icon(X)) + label + '</div>'
+
     if (award) {
       economy.change(award, 1, 'order')
       p.xp += b.xp
@@ -461,6 +671,11 @@ function finish(win: boolean) {
       panel(
         'Заказ выполнен!',
         stars(s) +
+          (record ? '<p>Новый личный рекорд!</p>' : '') +
+          medal(true, 'Заказ выполнен') +
+          medal(fast, 'Время · ' + g.elapsed.toFixed(1) + ' с из ' + seconds + ' с') +
+          medal(compact, 'Лента · ' + used(g) + ' / ' + length + ' ' + sectionUnit(length)) +
+          (perfectBonus ? '<p>Впервые три звезды · +40 монет в награде</p>' : '') +
           '<p class="reward">' +
           icon(Coins) +
           ' +' +
@@ -483,6 +698,9 @@ function finish(win: boolean) {
           (er.experienceLevel - (p.xp % er.experienceLevel)) +
           ' опыта</p>' +
           (next ? big('next', 'Следующий уровень') : '') +
+          (!daily
+            ? btn('restart', icon(RotateCcw) + (s < 3 ? 'Добрать звёзды' : 'Улучшить рекорд'), 'wide')
+            : '') +
           btn('city', icon(Factory) + ' Город', 'gold wide') +
           (test && award ? btn('double', 'Тест · удвоить награду') : '') +
           goHome(),
@@ -547,9 +765,52 @@ ui.oninput = (e) => {
 ui.onclick = async (e) => {
   const act = (e.target as HTMLElement).closest('button')?.dataset.act
   if (!act) return
+  document.getElementById('toast')!.textContent = ''
   fx()
   const i = Number(act.match(/\d+$/)?.[0] || 0)
   switch (act.replace(/\d+$/, '')) {
+    case 'objectives':
+      objectives()
+      break
+    case 'surge':
+      if (surge(g)) {
+        event('surge')
+        fx('upgrade')
+        draw()
+        toast('Разгон · +75% на 4 секунды')
+      }
+      break
+    case 'info':
+      machine(selected)
+      break
+    case 'pickMove':
+      pick(selected, true)
+      break
+    case 'turn':
+      if (tool === 'build') {
+        buildFacing = (buildFacing + 1) % 4
+        draw()
+        break
+      }
+      snapshot()
+      rotate(g, selected)
+      if (tool === 'target') suggest()
+      event('machine_rotated')
+      fx('place')
+      draw()
+      break
+    case 'left':
+    case 'right':
+      v.change(1, act === 'left' ? -Math.PI / 4 : Math.PI / 4)
+      break
+    case 'cancel':
+    case 'orbit': {
+      const enable = act === 'orbit' && tool !== 'orbit'
+      resetTool()
+      if (enable) tool = 'orbit'
+      draw()
+      break
+    }
     case 'close':
       show()
       break
@@ -574,8 +835,8 @@ ui.onclick = async (e) => {
       break
     case 'undo': {
       if (!undo.length) return toast('Нет действий для отмены')
-      tool = 'belt'
-      v.linking = -1
+      event('edit_undo')
+      resetTool()
       const was = g.l.n
       r.g = g = undo.pop()!
       if (was !== g.l.n) {
@@ -606,11 +867,13 @@ ui.onclick = async (e) => {
       snapshot()
       unlink(selected)
       g.nodes = g.nodes.filter((m) => m.pos !== selected)
+      resetTool()
       bedit()
       break
     case 'unlink':
       snapshot()
       unlink(selected)
+      resetTool()
       bedit()
       break
     case 'via':
@@ -638,20 +901,19 @@ ui.onclick = async (e) => {
         return toast(
           r.mode === 'free' ? 'Сначала поставь получателя' : 'Для этого товара нет получателя',
         )
-      v.linking = selected
-      tool = 'target'
-      show()
+      pick(selected)
       break
     case 'projection':
       p.overhead = !v.flat
-      v.reset()
+      if (tool === 'orbit') resetTool()
+      v.clear()
       useProjection()
-      if (tool === 'target') v.linking = selected
+      if (tool === 'target') suggest()
       draw()
       break
     case 'expand':
       if (g.l.n + 2 > maxSide) break
-      if (tool === 'target' || tool === 'via') tool = 'belt'
+      if (tool !== 'build') resetTool()
       snapshot()
       v.linking = -1
       grow()
@@ -659,7 +921,7 @@ ui.onclick = async (e) => {
       break
     case 'minus':
     case 'zoom':
-      v.magnify(act === 'minus' ? 1 / 1.35 : 1.35)
+      v.change(act === 'minus' ? 1 / 1.35 : 1.35)
       break
     case 'center':
       v.overview(g.l.n)
@@ -693,7 +955,8 @@ ui.onclick = async (e) => {
       break
     case 'place':
       place = i
-      v.linking = -1
+      buildFacing = 0
+      v.deselect()
       tool = 'build'
       show()
       break
@@ -797,7 +1060,7 @@ ui.onclick = async (e) => {
       })
       break
     default:
-      v.linking = -1
+      v.deselect()
       tool = act
       draw()
   }
@@ -887,14 +1150,17 @@ function loop(now: number) {
       if (selector === '.info' && !!current !== !!next) v.bounds()
     }
   }
+  chargeMeter()
   v.render(g, dt * speed, intro())
   const hand = document.getElementById('hand')
   if (hand) {
+    hand.hidden =
+      v.linking >= 0 || v.focus >= 0 || matchMedia('(prefers-reduced-motion: reduce)').matches
     const [x, y] = v.screen(g.nodes[0].pos, g.l.n),
       [u, q] = v.screen(g.nodes[1].pos, g.l.n),
       f = Math.min(1, (v.time % 2.1) / 1.57)
-    hand.style.left = x + (u - x) * (0.22 + 0.58 * f) - 10 + 'px'
-    hand.style.top = y + (q - y) * (0.22 + 0.58 * f) - 9 + 'px'
+    hand.style.left = x + (u - x) * (0.24 + 0.34 * f) - 10 + 'px'
+    hand.style.top = y + (q - y) * (0.24 + 0.34 * f) - 9 + 'px'
     hand.style.opacity = String(Math.min(1, (2.1 - (v.time % 2.1)) * 4))
   }
 }

@@ -1,5 +1,16 @@
 import { cell, neighbours, inside, crowded, expand, maxSide } from './grid'
-import { rushRules as rr, bonuses, daily, endless, free, levels, recipes, waves, ship } from './config'
+import {
+  rushRules as rr,
+  bonuses,
+  mastery,
+  daily,
+  endless,
+  free,
+  levels,
+  recipes,
+  waves,
+  ship,
+} from './config'
 import { at, start, station, used, type Game } from './sim'
 import { today, type Mode, type Run } from './services'
 export function create(mode: Mode, idx: number, sandbox: Game | null = null): Run {
@@ -22,10 +33,18 @@ export function create(mode: Mode, idx: number, sandbox: Game | null = null): Ru
   }
   return { mode, idx, date, g, wave: 0, bonus: [], continued: false }
 }
-export const score = (r: Run) =>
-  1 +
-  Number(!r.continued && r.g.elapsed < (r.g.l.limit || 110) * 0.87) +
-  Number(used(r.g) <= (r.g.l.budget || r.g.nodes.length * 3))
+export function goals(r: Run) {
+  const { g } = r
+  const [seconds, length] =
+    r.mode === 'campaign'
+      ? mastery[r.idx]
+      : [Math.ceil((g.l.limit || 110) * 0.87), g.l.budget || g.nodes.length * 3]
+  return { seconds, length, fast: !r.continued && g.elapsed < seconds, compact: used(g) <= length }
+}
+export function score(r: Run) {
+  const { fast, compact } = goals(r)
+  return 1 + Number(fast) + Number(compact)
+}
 export function space(g: Game, pos: number) {
   return (
     inside(pos, g.l.n) &&

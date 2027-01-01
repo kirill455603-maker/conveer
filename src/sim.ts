@@ -1,9 +1,10 @@
-import { neighbours, inside } from './grid'
+import { neighbours, inside, stride } from './grid'
 import { lang } from './locale'
 import { recipes, balance as b, ship, type Level } from './config'
 export function station(pos: number, id: number) {
   return {
     pos,
+    facing: 0,
     id,
     input: [] as number[],
     out: [] as number[],
@@ -32,6 +33,8 @@ export function start(l: Level) {
     speed: 1,
     power: 1,
     started: false,
+    surge: 0,
+    charge: 1,
   }
 }
 export type Game = ReturnType<typeof start>
@@ -45,6 +48,8 @@ export function route(g: Game, a: number, z: number) {
   const edge = (x: number, y: number) => Math.min(x, y) * 1024 + Math.max(x, y)
   for (const belt of g.belts)
     for (let i = 1; i < belt.path.length; i++) occupied.add(edge(belt.path[i - 1], belt.path[i]))
+  const heading = at(g, a)?.facing || 0
+  const preferred = a + [1, -stride(n), -1, stride(n)][heading]
   const q = [a],
     parent = new Map([[a, -1]])
   for (const p of q) {
@@ -53,7 +58,10 @@ export function route(g: Game, a: number, z: number) {
       for (let i = p; i !== -1; i = parent.get(i)!) path.push(i)
       return path.reverse()
     }
-    for (const r of neighbours(p, n).sort((u, v) => Math.abs(z - u) - Math.abs(z - v))) {
+    const options = neighbours(p, n).sort((u, v) => Math.abs(z - u) - Math.abs(z - v))
+    // Only break ties. Never lengthen or break a route just to use the front port.
+    if (p === a && heading) options.sort((u, v) => Number(v === preferred) - Number(u === preferred))
+    for (const r of options) {
       if (parent.has(r) || blocked.has(r) || occupied.has(edge(p, r))) continue
       parent.set(r, p)
       q.push(r)
@@ -76,16 +84,61 @@ export function receiver(g: Game, src: Station, dest: Station) {
     (dest.id !== ship || !Object.keys(g.l.orders).length || src.id >= 32 || !!g.l.orders[src.id])
   )
 }
-export function connect(g: Game, a: number, z: number) {
+export function rotate(g: Game, pos: number) {
+  const m = at(g, pos)
+  if (!m) return false
+  m.facing = ((m.facing || 0) + 1) % 4
+  return true
+}
+
+export function plan(g: Game, a: number, z: number, via = -1) {
+  if (a === z) return []
+  if (via === -1) return route(g, a, z)
+  if (!inside(via, g.l.n) || at(g, via) || g.l.blocks.includes(via) || via === a || via === z) return []
+  function through(from: number, to: number) {
+    const first = route(g, from, via)
+    if (!first.length) return []
+    const blocked = g.l.blocks.concat(first.slice(0, -1))
+    const second = route({ ...g, l: { ...g.l, blocks: blocked } }, via, to)
+    return second.length ? first.slice(0, -1).concat(second) : []
+  }
+  const left = through(a, z),
+    right = through(z, a).reverse()
+  return left.length && (!right.length || left.length <= right.length) ? left : right
+}
+
+export function checkLink(g: Game, a: number, z: number, via = -1) {
   const src = at(g, a),
     dest = at(g, z)
-  if (!src || !dest || !compatible(src, dest)) return false
-  const path = route(g, a, z)
-  if (!path.length || (g.l.budget && used(g) + path.length - 1 > g.l.budget)) return false
+  const path = plan(g, a, z, via)
+  const cost = path.length - 1
+  const error =
+    !src || !dest
+      ? 'target'
+      : !compatible(src, dest)
+        ? 'goods'
+        : !path.length
+          ? 'blocked'
+          : g.l.budget && used(g) + cost > g.l.budget
+            ? 'budget'
+            : ''
+  return { path, cost, error }
+}
+export function connect(g: Game, a: number, z: number, via = -1) {
+  const { path, error } = checkLink(g, a, z, via)
+  if (error) return false
   g.belts.push({ path, items: [], speed: 1 })
   g.started = true
   return true
 }
+
+export function surge(g: Game) {
+  if (!g.started || g.charge < 1 || g.surge > 0) return false
+  g.charge = 0
+  g.surge = 4
+  return true
+}
+
 export const capacity = (g: Game, n: Station) => b.capacity + g.buffer + n.rank + (n.id === 33 ? 9 : 0)
 export function status(g: Game, n: Station) {
   if (n.off) return lang.paused
@@ -104,12 +157,15 @@ export function tick(g: Game, endless = false) {
   if (!g.started) return
   const dt = b.step
   g.elapsed += dt
+  const boost = g.surge > 0 ? 1.75 : 1
+  g.surge = Math.max(0, g.surge - dt)
+  if (!g.surge) g.charge = Math.min(1, g.charge + dt / 16)
   while (g.recent.length && g.recent[0] < g.elapsed - 10) g.recent.shift()
   for (const e of g.belts) {
     const dest = at(g, e.path.at(-1)!)!
     let front = e.path.length - 1
     for (const it of e.items) {
-      it.d = Math.min(front, it.d + dt * b.belt * g.speed * e.speed)
+      it.d = Math.min(front, it.d + dt * boost * b.belt * g.speed * e.speed)
       if (it.d === e.path.length - 1 && !dest.off && dest.delay <= 0) {
         if (dest.id === ship) {
           g.sent[it.id] = (g.sent[it.id] || 0) + 1
@@ -142,7 +198,7 @@ export function tick(g: Game, endless = false) {
       n.out.length < capacity(g, n) &&
       (pass ? n.input.length : r.needs.every((i) => n.input.includes(i)))
     ) {
-      n.timer += dt * g.power * b.boost ** n.rank
+      n.timer += dt * boost * g.power * b.boost ** n.rank
       if (n.timer >= r.time) {
         n.timer -= r.time
         n.made++
@@ -175,12 +231,8 @@ export function reroute(g: Game, index: number, via: number) {
   const belt = g.belts[index]
   if (!belt || via < 0 || at(g, via) || g.l.blocks.includes(via)) return false
   const copy = { ...g, belts: g.belts.filter((e) => e !== belt) }
-  const left = route(copy, belt.path[0], via)
-  if (!left.length) return false
-  copy.l = { ...g.l, blocks: g.l.blocks.concat(left.slice(1, -1)) }
-  const right = route(copy, via, belt.path.at(-1)!)
-  if (!right.length) return false
-  const path = left.slice(0, -1).concat(right)
+  const path = plan(copy, belt.path[0], belt.path.at(-1)!, via)
+  if (!path.length) return false
   if (g.l.budget && used(copy) + path.length - 1 > g.l.budget) return false
   const next = adjusted(belt, path)
   if (!next) return false

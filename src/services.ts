@@ -23,6 +23,7 @@ export function profile() {
     income: 0,
     time: Date.now(),
     stars: [] as number[],
+    records: {} as Record<number, { seconds: number; length: number }>,
     attempts: [] as number[],
     best: 0,
     recordTime: 0,
@@ -57,6 +58,12 @@ export function decode(raw: string | null): Profile | null {
           g.nodes.some((n: { id: number }) => n.id < 0 || n.id > 34))
       )
         return null
+    for (const g of [p.run?.g, p.sandbox] as (Game | undefined)[]) {
+      if (!g) continue
+      g.surge ??= 0
+      g.charge ??= 1
+      for (const m of g.nodes) m.facing ??= 0
+    }
     return { ...profile(), ...p }
   } catch {
     return null

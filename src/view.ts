@@ -1,6 +1,7 @@
-import { Application, Sprite, Texture } from 'pixi.js-legacy'
+import { BoardCamera } from './camera'
+import { World } from './world'
 import { canvas, line, oval, pine, rock, building, goods, rect, truck } from './art'
-import { recipes, ship } from './config'
+import { recipes } from './config'
 import { cell, coords } from './grid'
 import { garden, roof, pitch } from './overhead'
 import { status, receiver, at, type Game } from './sim'
@@ -142,470 +143,330 @@ export function interp(path: number[], d: number, n: number, flat = false) {
     [u, v] = XY(path[i + 1], n, flat)
   return [x + (u - x) * (d - i), y + (v - y) * (d - i), Math.atan2(v - y, u - x)]
 }
-export class View {
-  app = new Application({
-    resizeTo: window,
-    autoStart: false,
-    antialias: true,
-    backgroundAlpha: 0,
-    resolution: Math.min(devicePixelRatio, 2),
-    autoDensity: true,
-  })
-  el = this.app.view as HTMLCanvasElement
-  pool: Sprite[] = []
-  count = 0
-  cache = new Map<string, Texture>()
-  flat = false
-  linking = -1
-  topEdge = 0
-  bottomEdge = 0
-  bounds() {
-    this.topEdge = document.querySelector('.top')?.getBoundingClientRect().bottom ?? 0
-    const bar = document.querySelector('.map-tools')
-    this.bottomEdge = bar ? bar.getBoundingClientRect().top - 46 : innerHeight
-  }
-  magnify(factor: number, x = innerWidth / 2, y = this.y - this.dy) {
-    const old = this.zoom
-    this.zoom = Math.max(0.2, Math.min(3.2, old * factor))
-    const ratio = this.zoom / old
-    this.dx += (x - this.x) * (1 - ratio)
-    this.dy += (y - this.y) * (1 - ratio)
-    this.x = x + (this.x - x) * ratio
-    this.y = y + (this.y - y) * ratio
-    this.s *= ratio
-  }
-  zoom = 1
-  dx = 0
-  dy = 0
-  s = 1
-  x = 0
-  y = 0
+export class View extends BoardCamera {
+  el = document.createElement('canvas')
+  private canvas3d = document.createElement('canvas')
+  private ctx = this.el.getContext('2d')!
+  world?: World
   time = 0
   skin = 0
-  preview: number[] = []
+  linking = -1
   focus = -1
+  waypoint = -1
+  preview: number[] = []
+  ghost = -1
+  invalid = false
+  message = ''
+  moving = -1
+  cache = new Map<string, HTMLCanvasElement>()
+  paths = new Map<string, ReturnType<typeof belt>>()
   constructor() {
-    document.querySelector('main')!.append(this.el)
-    window.addEventListener('resize', () => this.bounds())
-  }
-  tex(key: string, draw: () => HTMLCanvasElement) {
-    if (!this.cache.has(key)) this.cache.set(key, Texture.from(draw()))
-    return this.cache.get(key)!
-  }
-  put(t: Texture, x: number, y: number, w: number, h: number, angle = 0, alpha = 1) {
-    let sp = this.pool[this.count++]
-    if (!sp) {
-      sp = new Sprite(t)
-      sp.anchor.set(0.5)
-      this.pool.push(sp)
-      this.app.stage.addChild(sp)
+    super()
+    const main = document.querySelector('main')!
+    this.el.setAttribute('aria-label', 'Поле фабрики')
+    this.canvas3d.setAttribute('aria-hidden', 'true')
+    main.append(this.canvas3d, this.el)
+    const gl = this.canvas3d.getContext('webgl2', { alpha: true, antialias: true })
+    if (gl) this.world = new World(this.canvas3d, gl)
+    this.canvas3d.addEventListener('webglcontextrestored', () => {
+      if (this.world) this.world.frameKey = ''
+    })
+    this.flat = !this.world
+    const resize = () => {
+      const d = Math.min(devicePixelRatio, 2)
+      this.el.width = innerWidth * d
+      this.el.height = innerHeight * d
+      this.ctx.scale(d, d)
+      this.world?.resize()
+      this.bounds()
     }
-    sp.texture = t
-    sp.position.set(x, y)
-    sp.width = w
-    sp.height = h
-    sp.rotation = angle
-    sp.alpha = alpha
-    sp.visible = true
+    resize()
+    window.addEventListener('resize', resize)
   }
-  overview(n: number) {
-    this.zoom = Math.min(1, 9 / n)
-    this.dx = this.dy = 0
+  bounds() {
+    this.width = innerWidth
+    this.top = document.querySelector('.top')?.getBoundingClientRect().bottom ?? 0
+    const bar = document.querySelector('.map-tools')
+    this.bottom = bar ? bar.getBoundingClientRect().top - (innerHeight <= 720 ? 78 : 46) : innerHeight
+    this.pan(0, 0)
+  }
+  clear() {
+    this.paths.clear()
+    this.cache.clear()
+  }
+  trim(g: Game) {
+    const active = new Set(g.belts.map((e) => e.path.join()))
+    for (const key of this.paths.keys()) if (!active.has(key)) this.paths.delete(key)
+  }
+  clearPreview() {
+    this.focus = this.ghost = -1
+    this.preview = []
+    this.message = ''
+    this.invalid = false
+  }
+  deselect() {
+    this.clearPreview()
+    this.moving = this.linking = this.waypoint = -1
   }
   reset() {
-    this.linking = -1
-    this.zoom = 1
-    this.dx = this.dy = 0
-    this.focus = -1
-    this.preview = []
+    this.deselect()
+    this.overview(this.n)
     this.time = 0
     this.clear()
   }
-  // An edit usually changes just one conveyor. Keep the ground and other paths in GPU memory.
-  trim(g: Game) {
-    const active = new Set(g.belts.map((e) => '@' + e.path.join()))
-    for (const key of this.paths.keys()) {
-      if (active.has(key)) continue
-      this.cache.get(key)?.destroy(true)
-      this.cache.delete(key)
-      this.paths.delete(key)
-    }
+  private tex(key: string, draw: () => HTMLCanvasElement) {
+    if (!this.cache.has(key)) this.cache.set(key, draw())
+    return this.cache.get(key)!
   }
-  clear() {
-    for (const [k, v] of this.cache)
-      if (k.startsWith('@')) {
-        v.destroy(true)
-        this.cache.delete(k)
+  private put(img: HTMLCanvasElement, x: number, y: number, w: number, h: number, angle = 0, alpha = 1) {
+    const c = this.ctx
+    c.save()
+    c.translate(x, y)
+    c.rotate(angle)
+    c.globalAlpha = alpha
+    c.drawImage(img, -w / 2, -h / 2, w, h)
+    c.restore()
+  }
+  // The nearest visible body wins over its footprint. Ground-only tools bypass this.
+  marker(p: number, id: number) {
+    const [x, y] = this.screen(p)
+    const h = this.flat
+      ? this.size * 0.52
+      : this.size * ((id === 0 ? 1.92 : 1.65) * Math.cos(this.tilt) + 0.27)
+    return [x, y - h - 11]
+  }
+  hit(g: Game, x: number, y: number, precise = false, from = -1) {
+    if (!precise) {
+      let best = -1,
+        min = Infinity
+      const src = at(g, from)
+      for (const m of g.nodes) {
+        const [a, b] = this.screen(m.pos, g.l.n, 0.56)
+        const snap = !!src && receiver(g, src, m)
+        const half = Math.max(snap ? 26 : 18, this.size * (this.flat ? 0.48 : 0.6))
+        const dist = Math.hypot((x - a) / half, (y - b) / (half * (this.flat ? 1 : 1.32)))
+        if (dist < (snap ? 1.34 : 1) && dist < min) {
+          best = m.pos
+          min = dist
+        }
       }
-    this.paths.clear()
+      if (best >= 0) return best
+      if (src)
+        for (const m of g.nodes) {
+          const [a, b] = this.marker(m.pos, m.id)
+          if (receiver(g, src, m) && Math.abs(x - a) < 30 && Math.abs(y - b) < 16) return m.pos
+        }
+    }
+    return this.tile(x, y)
   }
-  paths = new Map<string, ReturnType<typeof belt>>()
-  screen(p: number, n: number) {
-    const [x, y] = XY(p, n, this.flat)
-    return [this.x + x * this.s, this.y + y * this.s]
+  private begin(flat: boolean) {
+    if (this.canvas3d.hidden !== flat) {
+      this.canvas3d.hidden = flat
+      if (this.world) this.world.frameKey = ''
+    }
+    this.ctx.clearRect(0, 0, innerWidth, innerHeight)
+    this.ctx.save()
   }
-  hit(g: Game, x: number, y: number, precise = false) {
+  private overhead(g: Game) {
     const n = g.l.n,
-      a = (x - this.x) / this.s,
-      b = (y - this.y) / this.s
-    if (this.flat) {
-      const x = Math.floor(a / pitch + n / 2),
-        y = Math.floor(b / pitch + n / 2)
-      return x < 0 || x >= n || y < 0 || y >= n ? -1 : cell(x, y, n)
-    }
-    if (!precise)
-      for (const m of [...g.nodes].sort((a, b) => XY(b.pos, n)[1] - XY(a.pos, n)[1])) {
-        const [u, v] = XY(m.pos, n)
-        if (Math.hypot((a - u) / 53, (b - v + 32) / 66) < 1) return m.pos
-      }
-    const X = Math.round((a / 60 + b / 37 + n - 1) / 2),
-      Y = Math.round((-a / 60 + b / 37 + n - 1) / 2)
-    return X >= 0 && X < n && Y >= 0 && Y < n ? cell(X, Y, n) : -1
-  }
-  render(g: Game, delta: number, tutorial: boolean) {
-    this.count = 0
-    this.time += delta
-    const t = this.time,
-      n = g.l.n,
-      W = innerWidth,
-      H = innerHeight,
-      w = 120 * n + 260,
-      h = 74 * n + 340
-    const flat = this.flat
-    const size = pitch * n + 52
-    const room = Math.max(140, this.bottomEdge - this.topEdge - 12)
-    const fit = flat
-      ? Math.min(W, room) / (pitch * Math.min(9, n) + 50)
-      : Math.min(
-          W / (120 * Math.min(9, n) + 68),
-          (H - Math.min(240, H * 0.26)) / (74 * Math.min(9, n) + 155),
-        )
-    this.s = fit * this.zoom
-    const maxX = (flat ? size : w) * this.s * 0.5,
-      maxY = (flat ? size : h) * this.s * 0.5
-    this.dx = Math.min(maxX, Math.max(-maxX, this.dx))
-    this.dy = Math.min(maxY, Math.max(-maxY, this.dy))
-    this.x = W / 2 + this.dx
-    this.y = (flat ? (this.topEdge + this.bottomEdge) / 2 : H * 0.507) + this.dy
-    this.app.stage.position.set(this.x, this.y)
-    this.app.stage.scale.set(this.s)
-    if (flat)
-      this.put(
-        this.tex('@plan', () => garden(n, g.l.blocks, this.skin)),
-        0,
-        0,
-        size,
-        size,
-      )
-    else
-      this.put(
-        this.tex('@ground', () => terrain(n, g.l.blocks, this.skin)),
-        0,
-        0,
-        w,
-        h,
-      )
-    const arrow = this.tex('arrow', () => {
-      const c = canvas(32, 32)
-      line(c, [11, 6, 21, 16, 11, 26], '#f4fcff', 6)
-      return c.canvas
-    })
-    const dot = this.tex('dot', () => {
-      const c = canvas(24, 24)
-      oval(c, 12, 12, 12, 12, 'white')
-      return c.canvas
-    })
-    const glow = this.tex('glow', () => {
-      const c = canvas(120, 74)
-      line(c, [4, 37, 60, 3, 116, 37, 60, 71, 4, 37], '#ffffe0', 6)
-      return c.canvas
-    })
+      w = n * pitch + 52,
+      c = this.ctx
+    c.save()
+    c.translate(this.x, this.y)
+    c.scale(this.size / pitch, this.size / pitch)
+    this.put(
+      this.tex('map', () => garden(n, g.l.blocks, this.skin)),
+      0,
+      0,
+      w,
+      w,
+    )
     const paved = new Set<number>()
-    for (const { path, speed } of g.belts) {
-      const key = '@' + path.join()
-      if (!this.paths.has(key)) this.paths.set(key, belt(path, n, flat))
-      const b = this.paths.get(key)!
-      this.put(
-        this.tex(key, () => b.img),
-        b.x,
-        b.y,
-        b.w,
-        b.h,
-      )
-      for (let j = 1; j < path.length - 1; j++) {
-        if (paved.has(path[j])) {
-          const [x, y] = XY(path[j], n, flat),
-            [u, q] = XY(path[j - 1], n, flat)
-          this.put(
-            this.tex('bridge', () => {
-              const c = canvas(84, 62)
-              rect(c, 1, 6, 82, 52, 9, '#354667', '#203554', 3)
-              for (let i = 0; i < 6; i++) rect(c, 3 + 13 * i, 13, 11, 30, 2, '#6582aa')
-              for (const dy of [4, 43]) {
-                rect(c, 1, dy, 82, 8, 3, '#ffb229')
-                for (let i = 0; i < 6; i++)
-                  line(c, [6 + 13 * i, dy + 2, 10 + 13 * i, dy + 6], '#743f29', 3)
-              }
-              return c.canvas
-            }),
-            x,
-            y - 4,
-            84,
-            62,
-            Math.atan2(y - q, x - u),
-          )
+    for (const e of g.belts) {
+      const key = e.path.join()
+      if (!this.paths.has(key)) this.paths.set(key, belt(e.path, n, true))
+      const t = this.paths.get(key)!
+      this.put(t.img, t.x, t.y, t.w, t.h)
+      for (let i = 1; i < e.path.length - 1; i++) {
+        if (paved.has(e.path[i])) {
+          const [x, y, a] = interp(e.path, i, n, true)
+          c.save()
+          c.translate(x, y)
+          c.rotate(a)
+          rect(c, -34, -24, 68, 48, 5, '#465977', '#ffb229', 6)
+          c.restore()
         }
-        paved.add(path[j])
+        paved.add(e.path[i])
       }
-      for (let i = (g.elapsed * speed * g.speed * 1.7) % 1; i < path.length - 1; i++) {
-        const [x, y, a] = interp(path, i, n, flat)
-        this.put(arrow, x, y - 2, 20, 20, a, 0.78)
+      for (let d = (g.elapsed * e.speed) % 1; d < e.path.length - 1; d++) {
+        const [x, y, a] = interp(e.path, d, n, true)
+        c.save()
+        c.translate(x, y)
+        c.rotate(a)
+        line(c, [-6, -7, 2, 0, -6, 7], '#fff', 4)
+        c.restore()
       }
-    }
-    const nodes = g.nodes.map((m) => ({ m, xy: XY(m.pos, n, flat) })).sort((a, b) => a.xy[1] - b.xy[1])
-    const source = at(g, this.linking)
-    const accepts = (m: (typeof g.nodes)[number]) => source && receiver(g, source, m)
-    const ring = (x: number, y: number, colour: string) => {
-      const texture = this.tex('halo' + colour + flat, () => {
-        const c = canvas(100, 100)
-        if (flat) rect(c, 6, 6, 88, 88, 19, '#0000', colour, 9)
-        else line(c, [3, 50, 50, 6, 97, 50, 50, 94, 3, 50], colour, 8)
-        return c.canvas
-      })
-      this.put(texture, x, y, flat ? 76 : 156, flat ? 76 : 97)
-    }
-    for (const {
-      m,
-      xy: [x, y],
-    } of nodes) {
-      const k = recipes[m.id].kind
-      if (!flat && accepts(m)) ring(x, y, '#2a9bf9')
-      if (flat) {
-        this.put(
-          this.tex('roof' + m.id + 'r' + m.rank, () => roof(m.id, m.rank)),
-          x,
-          y,
-          72,
-          72,
-          0,
-          source && source !== m && !accepts(m) ? 0.49 : 1,
-        )
-        if (accepts(m)) ring(x, y, '#1884f5')
-        if (this.focus === m.pos || source === m) ring(x, y, '#ffec48')
-        if (m.timer > 0 && !m.off) {
-          this.put(
-            this.tex('progress', () => {
-              const c = canvas(48, 6)
-              rect(c, 0, 0, 48, 6, 3, '#9bff2c')
-              return c.canvas
-            }),
-            x - 24 + (24 * m.timer) / recipes[m.id].time,
-            y - 28,
-            (48 * m.timer) / recipes[m.id].time,
-            5,
-          )
-        }
-        continue
-      }
-      const scale = (n === 5 ? 1.07 : 0.83) * Math.min(1, 0.4 + t * 3)
-      if (this.focus === m.pos || source === m) this.put(glow, x, y, 154, 96)
-      this.put(
-        this.tex('b' + m.id + 'r' + m.rank, () => building(m.id, m.rank)),
-        x,
-        y - 46 * scale,
-        164 * scale,
-        184 * scale,
-      )
-      if ([1, 2, 6].includes(k) && !m.off)
-        for (let i = 0; i < 4; i++) {
-          const f = (t * 0.5 + i * 0.25) % 1
-          this.put(
-            dot,
-            x + 24 * scale + 22 * f,
-            y - 98 * scale - 49 * f,
-            14 + 23 * f,
-            13 + 17 * f,
-            0,
-            (1 - f) * 0.8,
-          )
-        }
-      if (k === 4)
-        this.put(
-          this.tex('press', () => {
-            const c = canvas(58, 18)
-            rect(c, 2, 2, 54, 14, 4, '#ffb229', '#26395a', 3)
-            return c.canvas
-          }),
-          x,
-          y + (-74 + Math.sin(m.timer * 4) * 10) * scale,
-          52 * scale,
-          15 * scale,
-        )
-      if (k === 9 || k === 5)
-        this.put(
-          this.tex('arm', () => {
-            const c = canvas(46, 12)
-            rect(c, 2, 2, 42, 8, 4, 'orange', '#26395a', 3)
-            return c.canvas
-          }),
-          x - 28 * scale,
-          y - 81 * scale,
-          40 * scale,
-          11 * scale,
-          Math.sin(m.timer * 4),
-        )
-      if ([1, 3, 5, 7, 8, 9].includes(k))
-        this.put(
-          this.tex('gear', () => {
-            const c = canvas(48, 48)
-            c.translate(24, 24)
-            for (let i = 0; i < 8; i++) {
-              c.rotate(Math.PI / 4)
-              rect(c, -4, -23, 8, 13, 2, '#283755')
-            }
-            oval(c, 0, 0, 18, 18, '#283755')
-            oval(c, 0, 0, 12, 12, '#c7eaf6')
-            oval(c, 0, 0, 6, 6, '#384969')
-            return c.canvas
-          }),
-          x + 21 * scale,
-          y - 30 * scale,
-          33 * scale,
-          33 * scale,
-          m.off ? 0 : t * 2,
-        )
-      if (m.made && m.timer > 0 && m.timer < 0.52)
-        for (let i = 0; i < 5; i++)
-          this.put(
-            dot,
-            x + Math.sin(i * 7.7) * m.timer * 84,
-            y - 50 - m.timer * (90 + i * 18),
-            6,
-            6,
-            0,
-            1 - m.timer * 1.9,
-          )
-    }
-    for (const e of g.belts)
       for (const it of e.items) {
-        const [x, y] = interp(e.path, it.d, n, flat)
-        if (flat && (it.d < 0.4 || it.d > e.path.length - 1.4)) continue
+        const [x, y] = interp(e.path, it.d, n, true)
         this.put(
           this.tex('p' + it.id, () => goods(it.id)),
           x,
-          y - (flat ? 3 : 19),
-          50,
-          50,
-        )
-      }
-    for (const {
-      m,
-      xy: [x, y],
-    } of nodes) {
-      const state = status(g, m),
-        lack = recipes[m.id].needs.find((i) => !m.input.includes(i))
-      if (flat) {
-        if (state && (g.started || m.off || m.delay > 0)) {
-          const mark = m.off ? 'Ⅱ' : m.delay > 0 ? '↑' : state === 'Ждёт груз' ? '…' : '!'
-          this.put(
-            this.tex('warn' + mark, () => {
-              const c = canvas(40, 40)
-              oval(c, 20, 20, 20, 20, '#fff6d8')
-              oval(c, 20, 20, 17, 17, mark === '!' ? '#e83b2c' : '#284666')
-              c.fillStyle = 'white'
-              c.font = 'bold 30px sans-serif'
-              c.textAlign = 'center'
-              c.fillText(mark, 20, 30)
-              return c.canvas
-            }),
-            x - 20,
-            y - 20,
-            33,
-            33,
-          )
-        }
-        continue
-      }
-      if (state && g.started) {
-        this.put(
-          this.tex('s' + state, () => {
-            const c = canvas(134, 36)
-            rect(c, 1, 1, 132, 34, 14, state === 'Затор' ? '#d23632' : '#26466b')
-            c.fillStyle = 'white'
-            c.font = '900 20px Nunito,sans-serif'
-            c.textAlign = 'center'
-            c.fillText(state, 67, 25)
-            return c.canvas
-          }),
-          x,
-          y - (n === 5 ? 156 : 120),
-          112,
-          31,
-        )
-      } else if (!tutorial && m.id !== ship && m.id < 32) {
-        const item = lack ?? m.id
-        this.put(
-          this.tex('badge' + item + (lack != null), () => {
-            const c = canvas(72, 52)
-            rect(c, 2, 2, 68, 48, 20, '#fff9e2', '#26395a', 4)
-            c.drawImage(goods(item), 22, 4, 43, 43)
-            line(
-              c,
-              lack != null ? [16, 18, 10, 26, 16, 34] : [10, 18, 17, 26, 10, 34],
-              lack != null ? '#e57a19' : '#139865',
-              5,
-            )
-            return c.canvas
-          }),
-          x,
-          y - (n === 5 ? 156 : 120),
-          68,
+          y,
+          49,
           49,
         )
       }
     }
-    if (!flat && g.started && g.total) {
-      const dock = g.nodes.find((m) => m.id === ship)
-      if (dock) {
-        const [x, y] = XY(dock.pos, n),
-          f = g.elapsed - (g.recent.at(-1) ?? g.elapsed)
-        if (g.recent.length && f < 2)
-          this.put(
-            this.tex('truck', truck),
-            x + 27 + f * 72,
-            y + 12 + f * 42,
-            62,
-            56,
-            0,
-            Math.min(1, 2 - f),
-          )
-      }
+    for (const m of g.nodes) {
+      const [x, y] = XY(m.pos, n, true)
+      this.put(
+        this.tex('b' + m.id + '-' + m.rank, () => roof(m.id, m.rank)),
+        x,
+        y,
+        72,
+        72,
+      )
+      c.save()
+      c.translate(x, y)
+      c.rotate((m.facing * Math.PI) / 2)
+      line(c, [-9, 31, 9, 31], '#163d65', 8)
+      line(c, [-8, 31, 8, 31], '#ffde32', 4)
+      c.restore()
     }
+    c.restore()
+  }
+  private badge(label: string, x: number, y: number, color: string, fg = 'white', id = -1) {
+    const c = this.ctx
+    c.font = '1000 13px "Nunito Variable",sans-serif'
+    c.textAlign = 'center'
+    const w = Math.ceil(c.measureText(label).width) + (id >= 0 ? 40 : 18)
+    const cx = Math.min(innerWidth - w / 2 - 3, Math.max(w / 2 + 3, x))
+    rect(c, cx - w / 2, y - 13, w, 26, 11, color, '#183855', 2)
+    if (id >= 0)
+      this.put(
+        this.tex('p' + id, () => goods(id)),
+        cx - w / 2 + 15,
+        y,
+        23,
+        23,
+      )
+    c.fillStyle = fg
+    c.fillText(label, cx + (id >= 0 ? 12 : 0), y + 4.5)
+  }
+  private ring(pos: number, color: string) {
+    const c = this.ctx,
+      [x, y] = this.screen(pos),
+      w = this.size * (this.flat ? 0.49 : 0.72)
+    c.beginPath()
+    c.ellipse(x, y, w, w * Math.sin(this.tilt), 0, 0, Math.PI * 2)
+    c.lineWidth = 5
+    c.strokeStyle = '#173956'
+    c.stroke()
+    c.lineWidth = 3
+    c.strokeStyle = color
+    c.stroke()
+  }
+  render(g: Game, delta: number, tutorial: boolean) {
+    this.n = g.l.n
+    this.time += delta
+    this.begin(this.flat)
+    if (this.flat) this.overhead(g)
+    else this.world!.draw(g, this, this.skin, this.time)
+    const n = g.l.n,
+      c = this.ctx,
+      src = at(g, this.linking)
+    if (!this.flat)
+      for (const e of g.belts)
+        for (const it of e.items) {
+          if (it.id < 3 || it.d < 0.42 || it.d > e.path.length - 1.42) continue
+          const i = Math.floor(it.d),
+            f = it.d - i
+          const [x, y] = this.screen(e.path[i], n, 0.52),
+            [u, v] = this.screen(e.path[i + 1], n, 0.52)
+          const s = this.size * 0.46
+          this.put(
+            this.tex('p' + it.id, () => goods(it.id)),
+            x + (u - x) * f,
+            y + (v - y) * f,
+            s,
+            s,
+          )
+        }
     const path = this.preview.length ? this.preview : tutorial ? g.nodes.map((m) => m.pos) : []
     if (path.length > 1) {
-      const len =
-        path.length === 2
-          ? Math.max(
-              1,
-              Math.hypot(...XY(path[1], n, flat).map((v, i) => v - XY(path[0], n, flat)[i])) / 70,
-            )
-          : path.length - 1
-      for (let i = 0.72; i < len - 0.46; i += 0.28) {
-        const [x, y] = interp(path, (i / len) * (path.length - 1), n, flat)
-        this.put(dot, x, y - 5, 12, 12)
-      }
-      const [x, y, a] = interp(path, (1 - 0.56 / len) * (path.length - 1), n, flat)
-      this.put(arrow, x, y - 4, 44, 44, a)
+      const pts = path.map((p) => this.screen(p, n, 0.1))
+      c.save()
+      const color = this.invalid ? '#ff6843' : this.preview.length ? '#fff04c' : '#ffffff'
+      c.lineCap = 'round'
+      c.setLineDash(tutorial && !this.preview.length ? [1, 11] : [8, 6])
+      c.lineDashOffset = -this.time * 14
+      line(c, pts.flat(), '#163653ab', 8)
+      line(c, pts.flat(), color, 5)
+      c.restore()
     }
-    for (let i = this.count; i < this.pool.length; i++) this.pool[i].visible = false
-    this.app.render()
+    for (const m of g.nodes) {
+      const [x, y] = this.screen(m.pos, n)
+      const by = this.marker(m.pos, m.id)[1]
+      if (x < 0 || x > innerWidth || y < this.top || y > this.bottom + 45) continue
+      const dest = src && receiver(g, src, m)
+      const selected = m === src || this.moving === m.pos || this.focus === m.pos
+      const state = status(g, m)
+      if (selected || dest) {
+        this.ring(m.pos, selected ? '#ffe235' : '#3df6ff')
+        if (dest || m === src || m.pos === this.moving)
+          this.badge(
+            dest ? 'Сюда' : m === src ? 'Старт' : 'Перенос',
+            x,
+            by,
+            dest ? '#0067be' : '#ffe35b',
+            dest ? 'white' : '#153452',
+          )
+      } else if (state && (g.started || m.off || m.delay > 0)) {
+        if (this.size < 34) {
+          const mark = m.off ? 'II' : m.delay > 0 ? '+' : '!'
+          this.badge(mark, x, y - this.size * 0.46, state === 'Затор' ? '#bb2528' : '#234c72')
+        } else this.badge(state, x, by, state === 'Затор' ? '#bb2528' : '#234c72')
+      } else if (!this.flat && !src && m.id < 32 && (n >= 8 || this.size <= 26)) {
+        const w = Math.min(28, this.size * 0.82)
+        const [u, b] = this.screen(m.pos, n, 0.99)
+        oval(c, u, b, w * 0.53, w * 0.53, '#143050')
+        oval(c, u, b, w * 0.46, w * 0.46, '#fff5df')
+        this.put(
+          this.tex('p' + m.id, () => goods(m.id)),
+          u,
+          b,
+          w * 0.89,
+          w * 0.89,
+        )
+      } else if (!this.flat && !src && !tutorial && m.id < 32) {
+        const missing = recipes[m.id].needs.find((i) => !m.input.includes(i))
+        this.badge(
+          missing === undefined ? '→' : '←',
+          x,
+          by,
+          '#fffae8',
+          missing === undefined ? '#007852' : '#bc4313',
+          missing ?? m.id,
+        )
+      }
+      if (!this.flat && m.timer > 0 && !m.off) {
+        const w = Math.min(46, this.size * 0.84)
+        rect(c, x - w / 2, y + 8, w, 6, 3, '#1b3556')
+        rect(c, x - w / 2 + 1, y + 9, ((w - 2) * m.timer) / recipes[m.id].time, 4, 2, '#a6ff36')
+      }
+    }
+    if (this.waypoint >= 0) this.ring(this.waypoint, '#ffbf00')
+    if (this.ghost >= 0) this.ring(this.ghost, this.invalid ? '#f44127' : '#76ff70')
+    if (this.message)
+      this.badge(this.message, innerWidth / 2, this.top + 17, this.invalid ? '#b62922' : '#173c63')
+    c.restore()
   }
   city(stage: number, dt: number) {
-    this.count = 0
+    this.begin(true)
     this.time += dt
     const s = Math.min(innerWidth / 810, innerHeight / 1100)
-    this.app.stage.position.set(innerWidth / 2, innerHeight * 0.47)
-    this.app.stage.scale.set(s)
+    this.ctx.translate(innerWidth / 2, innerHeight * 0.47)
+    this.ctx.scale(s, s)
     this.put(
       this.tex('@city', () => {
         const c = canvas(1000, 800, 1.5)
@@ -665,7 +526,6 @@ export class View {
         54,
       )
     }
-    for (let i = this.count; i < this.pool.length; i++) this.pool[i].visible = false
-    this.app.render()
+    this.ctx.restore()
   }
 }
