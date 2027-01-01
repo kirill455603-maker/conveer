@@ -8,7 +8,10 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "lint": "eslint src tests",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "typecheck": "tsc --noEmit",
+    "android": "npm run build && cap sync android && cd android && ./gradlew assembleDebug bundleRelease",
+    "preview": "vite preview"
   },
   "repository": {
     "type": "git",

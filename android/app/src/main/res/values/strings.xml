@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Фабрика хаоса</string>
+    <string name="title_activity_main">Фабрика хаоса</string>
+    <string name="package_name">ru.conveer.chaos</string>
+    <string name="custom_url_scheme">ru.conveer.chaos</string>
+</resources>
