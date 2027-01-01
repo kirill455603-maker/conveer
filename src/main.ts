@@ -57,7 +57,7 @@ import {
   type Mode,
   type Sku,
 } from './services'
-import { page, home, city, tasks, goHome } from './meta'
+import { page, home, city, tasks, goHome, incomeButtons } from './meta'
 
 const v = new View(),
   storage = new PlatformService(),
@@ -810,7 +810,11 @@ window.onpagehide = save
 setInterval(() => {
   const before = Math.floor(p.income)
   economy.accrue()
-  if (screen === 'city' && before !== Math.floor(p.income)) draw()
+  if (screen === 'city' && before !== Math.floor(p.income)) {
+    const amount = ui.querySelector('#amount')
+    if (amount) amount.textContent = String(Math.floor(p.income))
+    else ui.querySelector('#income')!.innerHTML = incomeButtons(Math.floor(p.income), test)
+  }
   save()
 }, 3000)
 if (!saved) event('first_open')

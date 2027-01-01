@@ -1,8 +1,7 @@
 {
   "name": "conveer",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Фабрика хаоса — изометрическая головоломка для Android и браузера",
   "scripts": {
     "test": "tsx --test tests/*.test.ts",
     "dev": "vite",
@@ -19,7 +18,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "UNLICENSED",
   "type": "module",
   "bugs": {
     "url": "https://github.com/kirill455603-maker/conveer/issues"
@@ -42,5 +41,6 @@
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.79.0",
     "vite": "^7.3.8"
-  }
+  },
+  "private": true
 }

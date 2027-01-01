@@ -81,10 +81,9 @@ export function city(p: Profile, test: boolean) {
     (p.city < b.stageMax
       ? big('upgrade', (p.city % 5 ? 'Улучшить' : 'Построить') + ' · ' + cost(p.city) + icon(Coins))
       : '<p>Империя завершена!</p>') +
-    (income
-      ? btn('collect', 'Забрать ' + income + icon(Coins), 'gold') +
-        (test ? btn('doubleIncome', 'Тест ×2') : '')
-      : '') +
+    '<div id="income">' +
+    incomeButtons(income, test) +
+    '</div>' +
     '</div></div>'
   )
 }
@@ -299,3 +298,10 @@ export function page(name: string, p: Profile, test: boolean) {
   }
 }
 export const goHome = () => btn('home', 'Меню ' + icon(ChevronRight), 'wide')
+
+export function incomeButtons(income: number, test: boolean) {
+  return income
+    ? btn('collect', 'Забрать <span id="amount">' + income + '</span>' + icon(Coins), 'gold') +
+        (test ? btn('doubleIncome', 'Тест ×2') : '')
+    : ''
+}

@@ -111,3 +111,30 @@ test('a sandbox with all buildings removed still saves the profile', () => {
   p.sandbox.nodes = []
   assert.deepEqual(decode(JSON.stringify(p)), p)
 })
+
+test('three successive rush orders run on a rebuilt network', () => {
+  const r = create('endless', 0)
+  const g = r.g
+  for (const required of [0, 1, 2]) {
+    for (const node of g.nodes) if (node.id < 3) node.pos = [12, 15, 42][node.id]
+    assert.ok(required in g.l.orders)
+    g.belts = []
+    const dock = g.nodes.find((m) => m.id === 34)!
+    const producer = g.nodes.find((m) => m.id === required)!
+    for (const node of g.nodes)
+      node.off = node !== dock && node !== producer && !(required === 2 && node.id === 0)
+    if (required === 2) {
+      const mine = g.nodes.find((m) => m.id === 0)!
+      assert.ok(connect(g, mine.pos, producer.pos))
+    }
+    assert.ok(connect(g, producer.pos, dock.pos))
+    while (!failed(g) && !done(g) && g.started) tick(g, true)
+    assert.ok(done(g))
+    nextWave(r)
+    if (r.bonus.length) {
+      applyBonus(g, 2)
+      r.bonus = []
+    }
+  }
+  assert.equal(r.wave, 3)
+})
